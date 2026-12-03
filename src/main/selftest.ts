@@ -88,6 +88,13 @@ export async function selftest(shell: Shell, tabs: TabManager, core: Rpc, phase:
     js(view, `document.querySelector(${JSON.stringify(selector)})?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`)
   const pressEscape = (view: WebContentsView) => js(view, `(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`)
 
+  /** A task on the Tasks page is chosen with a click and opened with Enter (or a double click). */
+  const openRow = async (index: number) => {
+    await click(ui, '.tl-row', index)
+    await pressEnter(ui, '.tl-search input')
+    await wait(200)
+  }
+
   const { ui, overlay } = shell
   /** Play a task's events back, to the interface and to the record on disk, the way the agent's own would go. */
   const play = (session: string) => (e: object) => {
@@ -123,22 +130,23 @@ export async function selftest(shell: Shell, tabs: TabManager, core: Rpc, phase:
     await wait(800)
     check('after a restart the top row starts with no tasks open', (await count(ui, '.word.task')) === 0)
     await click(ui, '[data-nav="tasks"]')
-    check('the tasks from before are on the Tasks page', await until(async () => (await count(ui, '.task-row')) === 3, 5000), `${await count(ui, '.task-row')} listed`)
-    const row = await js<number>(ui, `[...document.querySelectorAll('.task-row')].findIndex((r) => r.textContent.includes('Compare three kettles'))`)
-    await click(ui, '.task-row', row)
+    check('the tasks from before are on the Tasks page', await until(async () => (await count(ui, '.tl-row')) === 3, 5000), `${await count(ui, '.tl-row')} listed`)
+    const row = await js<number>(ui, `[...document.querySelectorAll('.tl-row')].findIndex((r) => r.textContent.includes('Compare three kettles'))`)
+    await openRow(row)
     const back = await until(async () => shell.layout.mode === 'chat' && (await js<string>(ui, `document.querySelector('.panel.center')?.textContent ?? ''`)).includes('Bonavita'), 5000)
     check('opening one brings back what was asked and what was answered', back, shell.layout.mode)
     check('and what was done for it', (await count(ui, '.log .step')) >= 1, `${await count(ui, '.log .step')} steps in the log`)
     check('it is open again in the top row', (await count(ui, '.word.task.current')) === 1)
     await click(ui, '.word.tab', 0)
     await click(ui, '[data-nav="tasks"]')
-    await until(async () => (await count(ui, '.task-row')) === 3)
-    const p = await probe(ui, '.task-row', 0)
-    if (p) ui.webContents.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y })
-    await wait(150)
-    await click(ui, '.task-row .task-remove')
+    await until(async () => (await count(ui, '.tl-row')) === 3)
+    await click(ui, '.tl-row', 0)
+    // Removing for good asks to be confirmed with a second click.
+    await click(ui, '.td-actions .text-btn')
+    await click(ui, '.td-actions .text-btn')
+    await wait(300)
     const left = await core.call<unknown[]>('tasks.list')
-    check('Remove takes a task away for good', (await until(async () => (await count(ui, '.task-row')) === 2)) && left.length === 2, `${await count(ui, '.task-row')} listed, ${left.length} stored`)
+    check('Remove takes a task away for good', (await until(async () => (await count(ui, '.tl-row')) === 2)) && left.length === 2, `${await count(ui, '.tl-row')} listed, ${left.length} stored`)
     check('the interface reported no errors while all this happened', errors.length === 0, errors.slice(0, 4).join(' | '))
     const failedRestore = results.filter((r) => !r.ok)
     console.log(failedRestore.length ? `\n${failedRestore.length} of ${results.length} failed` : `\nall ${results.length} passed`)
@@ -237,30 +245,30 @@ export async function selftest(shell: Shell, tabs: TabManager, core: Rpc, phase:
   // ---- new tab --------------------------------------------------------------------
   let before = userTabs().length
   await click(ui, 'button[aria-label="New tab"]')
-  const opened = await until(async () => userTabs().length === before + 1 && tabs.isBlank(tabs.activeId) && (await count(ui, '.start-input')) === 1)
-  check('+ opens a new tab on the start page', opened, `${userTabs().length} tabs, start page ${await count(ui, '.start-input')}`)
+  const opened = await until(async () => userTabs().length === before + 1 && tabs.isBlank(tabs.activeId) && (await count(ui, '.home-input')) === 1)
+  check('+ opens a new tab on the start page', opened, `${userTabs().length} tabs, start page ${await count(ui, '.home-input')}`)
   check('the new tab is in the top row, and no page is drawn over the start page', (await count(ui, '.word.tab.current')) === 1 && shown().length === 0, `on screen ${shown().join() || 'none'}`)
-  check('the field is ready to type in', await js<boolean>(ui, `document.activeElement === document.querySelector('.start-input')`))
+  check('the field is ready to type in', await js<boolean>(ui, `document.activeElement === document.querySelector('.home-input')`))
   await click(ui, 'button[aria-label="New tab"]')
   check('asking again does not pile up empty tabs', userTabs().length === before + 1, `${userTabs().length} tabs`)
-  const recents = await until(async () => (await count(ui, '.start-card')) >= 1, 3000)
-  check('a new tab shows the pages you go to, as pictures', recents && (await count(ui, '.start-thumb:not(.blank)')) >= 1, `${await count(ui, '.start-card')} pages, ${await count(ui, '.start-thumb:not(.blank)')} with a picture`)
-  check('before any task has been given, it suggests what can be asked', (await count(ui, '.start-example')) === 3)
+  const recents = await until(async () => (await count(ui, '.home-card')) >= 1, 3000)
+  check('a new tab shows the pages you go to, as pictures', recents && (await count(ui, '.home-thumb:not(.blank)')) >= 1, `${await count(ui, '.home-card')} pages, ${await count(ui, '.home-thumb:not(.blank)')} with a picture`)
+  check('before any task has been given, it suggests what can be asked', (await count(ui, '.home-chip')) === 3)
   if (recents) {
-    const title = await js<string>(ui, `document.querySelector('.start-card .start-card-host').textContent`)
-    await click(ui, '.start-card')
+    const title = await js<string>(ui, `document.querySelector('.home-card .home-card-host').textContent`)
+    await click(ui, '.home-card')
     check('choosing one opens it in this tab', (await until(() => !tabs.isBlank(tabs.activeId) && activeUrl().includes(title.split('/')[0]), 12000)) && userTabs().length === before + 1, `${title} -> ${activeUrl()}`)
     await until(() => !tabs.active()?.info.loading, 12000)
     await click(ui, 'button[aria-label="New tab"]')
     await until(() => tabs.isBlank(tabs.activeId))
     before = userTabs().length - 1
   }
-  await type(ui, '.start-input', 'example.com')
-  check('typing lists what it could mean', (await count(ui, '.start-row')) >= 2, `${await count(ui, '.start-row')} rows`)
-  await pressEnter(ui, '.start-input')
+  await type(ui, '.home-input', 'example.com')
+  check('typing lists what it could mean', (await count(ui, '.home-row')) >= 2, `${await count(ui, '.home-row')} rows`)
+  await pressEnter(ui, '.home-input')
   const went = await until(() => activeUrl().includes('example.com'), 12000)
   check('Enter opens the address in this tab', went && userTabs().length === before + 1 && shown().join() === tabs.activeId, activeUrl())
-  check('the start page gives way to the page', (await count(ui, '.start-input')) === 0)
+  check('the start page gives way to the page', (await count(ui, '.home-input')) === 0)
 
   // ---- closing ----------------------------------------------------------------------
   before = userTabs().length
@@ -291,12 +299,12 @@ export async function selftest(shell: Shell, tabs: TabManager, core: Rpc, phase:
   const dockBounds = overlay.getBounds()
   check('Ask opens the field at the bottom, and only there', asked && dockBounds.height < 260 && shown().join() === tabs.activeId, `layer ${dockBounds.width}x${dockBounds.height}`)
   check('the field has the keyboard', await js<boolean>(overlay, `document.activeElement?.tagName === 'TEXTAREA'`))
-  const scopes = await js<string>(overlay, `[...document.querySelectorAll('.dock-panel.up .scope')].map((b) => b.textContent.trim() + (b.classList.contains('on') ? '*' : '')).join(' | ')`)
-  check('on a page, the field says where the request will go, and starts with this page', scopes === 'This page* | New task', scopes || 'no choice shown')
+  const chip = await js<string>(overlay, `document.querySelector('.dock-panel.up .context-chip:not(.off) .context-name')?.textContent.trim() ?? ''`)
+  check('on a page, the field says what the request is about, and starts with this page', !!chip, chip || 'no page attached')
   await wait(700)
-  await click(overlay, '.dock-panel.up .scope', 1)
-  const scopeProbe = await probe(overlay, '.dock-panel.up .scope', 1)
-  check('choosing New task switches it', (await js<string>(overlay, `document.querySelector('.dock-panel.up .scope.on')?.textContent.trim()`)) === 'New task', `button on top: ${scopeProbe?.onTop} (${scopeProbe?.top}) at ${scopeProbe?.x},${scopeProbe?.y}; dock is ${await js<string>(overlay, `document.querySelector('.dock').className + ' / panel ' + document.querySelector('.dock-panel').className + ' / scopes ' + document.querySelectorAll('.scope').length`)}`)
+  const scopeProbe = await probe(overlay, '.dock-panel.up .context-x')
+  await click(overlay, '.dock-panel.up .context-x')
+  check('taking the page off makes it a task of its own', (await count(overlay, '.dock-panel.up .context-chip.off')) === 1, `button on top: ${scopeProbe?.onTop} (${scopeProbe?.top}); dock is ${await js<string>(overlay, `document.querySelector('.dock').className`)}`)
   await pressEscape(overlay)
   await until(() => !overlay.getVisible())
 
@@ -368,8 +376,11 @@ export async function selftest(shell: Shell, tabs: TabManager, core: Rpc, phase:
   await click(ui, '.word.task')
   const floating = await until(async () => shell.layout.peek === taskTab.id && shown().join() === taskTab.id && (await count(ui, '.tile')) === 1)
   check("the task's page floats beside its conversation", floating, `peek ${shell.layout.peek}, on screen ${shown().join() || 'none'}`)
+  check('while it works, its page can be taken over', (await js<string>(ui, `document.querySelector('.tile button')?.textContent.trim() ?? ''`)) === 'Take over')
   await click(ui, '.tile button')
-  check('Open shows that page in full, with its own word and address in the top row', shell.layout.mode === 'browse' && tabs.activeId === taskTab.id && shown().join() === taskTab.id && (await count(ui, '.word.tab.current')) === 1, `mode ${shell.layout.mode}, current words ${await count(ui, '.word.tab.current')}`)
+  const taken = await until(() => shell.layout.mode === 'browse' && tabs.activeId === taskTab.id && tabs.info(taskTab.id)?.owner === 'user' && shell.layout.panel > 0)
+  check('Take over gives you the page as a tab of your own, with the conversation beside it', taken && shown().join() === taskTab.id && (await count(ui, '.word.tab.current')) === 1, `mode ${shell.layout.mode}, owner ${tabs.info(taskTab.id)?.owner}, panel ${shell.layout.panel}`)
+  check('and the task now lives on that tab, not as a word of its own', await until(async () => (await count(ui, '.word.task')) === 0), `${await count(ui, '.word.task')} task words`)
   await click(ui, '.word.tab', 0)
 
   agent({ type: 'step', id: 's1', tool: 'browser_read', summary: 'Read wirecutter.com/kettles', status: 'ok' })
@@ -383,7 +394,7 @@ export async function selftest(shell: Shell, tabs: TabManager, core: Rpc, phase:
   const closeButton = await probe(overlay, '.sheet-actions button', 1)
   await click(overlay, '.sheet-actions button', 1)
   check('Close puts the result away and leaves the page', await until(() => !overlay.getVisible(), 2500), `button on top: ${closeButton?.onTop} (${closeButton?.top}); dock is ${await js<string>(overlay, `document.querySelector('.dock').className`)}`)
-  check('the task stays in the top row to come back to', (await count(ui, '.word.task')) === 1)
+  check('the task stays on its page, to come back to', tabs.has(taskTab.id) && (await js<string>(ui, `[...document.querySelectorAll('.word.tab')].map((w) => w.getAttribute('aria-label')).join('|')`)).length > 0)
   layerClear('after a task')
 
   // ---- a task split between sub-agents, each in its own tab ------------------------------------
@@ -430,45 +441,172 @@ export async function selftest(shell: Shell, tabs: TabManager, core: Rpc, phase:
   check('a task reads its own folder, your Desktop and system files freely, and asks before keys or application data', rules.read.join() === 'allow,allow,allow,ask,ask,ask', rules.read.join())
   check('a task writes in its own folder and adds new files to your Desktop; replacing asks; settings and system files are refused', rules.write.join() === 'allow,allow,ask,deny,deny,deny,ask', rules.write.join())
   agent({ type: 'files', folder: '/tmp/brewse-selftest', files: [{ path: '/tmp/brewse-selftest/report.pdf', name: 'report.pdf', size: 1200 }] })
-  await click(ui, '.word.task', (await count(ui, '.word.task')) - 1)
-  check('the files a task made are listed with its answer', await until(async () => shell.layout.mode === 'chat' && (await count(ui, '.made-row')) === 1), `${await count(ui, '.made-row')} listed`)
+  // The task lives on the page it handed over: going to that page shows the conversation, files and all.
+  tabs.activate(taskTab.id)
+  shell.setLayout({ panel: 400 })
+  check('the files a task made are listed with its answer', await until(async () => (await count(ui, '.made-row')) === 1), `${await count(ui, '.made-row')} listed`)
   await click(ui, '.word.tab', 0)
 
   // ---- where tasks are kept ------------------------------------------------------------------------
   await click(ui, '[data-nav="tasks"]')
-  const listed = await until(async () => shell.layout.mode === 'tasks' && (await count(ui, '.task-row')) === 3 && shown().length === 0)
-  check('Tasks lists everything that has been asked, tasks and page conversations alike', listed, `${await count(ui, '.task-row')} listed, mode ${shell.layout.mode}`)
-  check('each line says what came of it', (await js<string>(ui, `[...document.querySelectorAll('.task-row .task-outcome')].map((e) => e.textContent).join(' | ')`)).includes('The Fellow Stagg is the best of the three.'))
-  check('a conversation that belongs to a page says which', (await js<string>(ui, `document.querySelector('.task-row .task-page')?.textContent ?? ''`)).startsWith('On '))
-  await type(ui, '.tasks-search', 'kettles')
-  check('typing narrows the list', await until(async () => (await count(ui, '.task-row')) === 1), `${await count(ui, '.task-row')} listed`)
-  await type(ui, '.tasks-search', '')
-  await until(async () => (await count(ui, '.task-row')) === 3)
+  const listed = await until(async () => shell.layout.mode === 'tasks' && (await count(ui, '.tl-row')) === 3 && shown().length === 0)
+  check('Tasks lists everything that has been asked, tasks and page conversations alike', listed, `${await count(ui, '.tl-row')} listed, mode ${shell.layout.mode}`)
+  check('each line says what came of it', (await js<string>(ui, `[...document.querySelectorAll('.tl-row .tl-line')].map((e) => e.textContent).join(' | ')`)).includes('The Fellow Stagg is the best of the three.'))
+  check('a conversation that belongs to a page says which', (await js<string>(ui, `[...document.querySelectorAll('.tl-row .tl-page')].map((e) => e.textContent).join('|')`)).includes('On '))
+  check('the chosen task is shown beside the list, with its answer', (await js<string>(ui, `document.querySelector('.td')?.textContent ?? ''`)).length > 0)
+  await type(ui, '.tl-search input', 'kettles')
+  check('typing narrows the list', await until(async () => (await count(ui, '.tl-row')) === 1), `${await count(ui, '.tl-row')} listed`)
+  // Clearing the field the way the delete key does: one input event, leaving it empty.
+  await js(ui, `(() => { const el = document.querySelector('.tl-search input'); el.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ''); el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })) })()`)
+  await until(async () => (await count(ui, '.tl-row')) === 3)
   await pressEscape(ui)
-  check('Escape leaves the Tasks page', await until(() => shell.layout.mode === 'browse'))
+  check('Escape leaves the Tasks page', await until(() => shell.layout.mode === 'browse'), shell.layout.mode)
 
   const openBefore = await count(ui, '.word.task')
   await click(ui, '.word.task .word-x')
   check('closing a task takes it out of the top row', (await count(ui, '.word.task')) === openBefore - 1, `${openBefore} -> ${await count(ui, '.word.task')}`)
   await click(ui, '[data-nav="tasks"]')
-  check('a closed task is still on the Tasks page', await until(async () => (await count(ui, '.task-row')) === 3), `${await count(ui, '.task-row')} listed`)
+  check('a closed task is still on the Tasks page', await until(async () => (await count(ui, '.tl-row')) === 3), `${await count(ui, '.tl-row')} listed`)
   const stored = await core.call<{ id: string; headline: string }[]>('tasks.list')
   check('and is kept on disk, with its outcome', stored.length === 3 && stored.some((t) => t.headline.startsWith('The Fellow Stagg')), `${stored.length} stored`)
-  const reopen = await js<number>(ui, `[...document.querySelectorAll('.task-row')].findIndex((r) => r.textContent.includes('Compare three kettles'))`)
-  await click(ui, '.task-row', reopen)
-  check('choosing it there opens it again, conversation and all', (await until(async () => shell.layout.mode === 'chat' && (await js<string>(ui, `document.querySelector('.panel.center')?.textContent ?? ''`)).includes('Fellow Stagg'))) && (await count(ui, '.word.task.current')) === 1, `mode ${shell.layout.mode}`)
+  const reopen = await js<number>(ui, `[...document.querySelectorAll('.tl-row')].findIndex((r) => r.textContent.includes('Compare three laptops'))`)
+  await openRow(reopen)
+  check('choosing it there opens it again, conversation and all', (await until(async () => shell.layout.mode === 'chat' && (await js<string>(ui, `document.querySelector('.panel.center')?.textContent ?? ''`)).includes('Compare three laptops'))) && (await count(ui, '.word.task.current')) === 1, `mode ${shell.layout.mode}`)
   await click(ui, '.word.tab', 0)
   await click(ui, 'button[aria-label="New tab"]')
-  check('a new tab lists your latest tasks under the field', await until(async () => (await count(ui, '.start-section .task-row')) >= 2 && (await count(ui, '.start-example')) === 0), `${await count(ui, '.start-section .task-row')} listed`)
+  check('a new tab offers the tasks worth picking up, under the field', await until(async () => (await count(ui, '.home-task')) >= 1 && (await count(ui, '.home-chip')) === 0), `${await count(ui, '.home-task')} listed`)
   await click(ui, '.word.tab.current .word-x')
   await wait(200)
+
+  // ---- the browser around the pages: downloads, passwords, permissions, warnings, tabs ---------------
+  {
+    const { createServer } = await import('node:http')
+    const { existsSync, rmSync } = await import('node:fs')
+    const server = createServer((req, res) => {
+      if (req.url === '/file.txt') {
+        res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="brewse-selftest.txt"' })
+        return res.end('hello')
+      }
+      if (req.url === '/tool.command') {
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="brewse-selftest.command"' })
+        return res.end('#!/bin/sh\necho hi\n')
+      }
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end(`<!doctype html><title>Sign in</title><form id="f" onsubmit="event.preventDefault()"><input id="u" type="email" autocomplete="username"><input id="p" type="password" autocomplete="current-password"><button id="b" type="submit">Sign in</button></form><p>alpha beta alpha</p>`)
+    })
+    const port = await new Promise<number>((r) => server.listen(0, '127.0.0.1', () => r((server.address() as { port: number }).port)))
+    const base = `http://localhost:${port}`
+    const page = tabs.create({ url: `${base}/login` })
+    await until(() => !tabs.info(page.id)?.loading && tabs.info(page.id)?.url.startsWith(base) === true, 8000)
+    await wait(600)
+    const wc = tabs.get(page.id)!.view!.webContents
+
+    // Passwords: signing in offers to save; saving makes it fill next time. The page never sees the vault.
+    await wc.executeJavaScript(`document.getElementById('u').value = 'me@example.com'; document.getElementById('p').value = 'selftest-secret'; document.getElementById('b').click()`)
+    const offered = await until(async () => (await count(ui, '.notice.ask .pill')) === 1, 4000)
+    check('signing in on a page offers to save the password', offered, await js<string>(ui, `document.querySelector('.notice')?.textContent ?? 'no notice'`))
+    // Saving goes to the Keychain, which a development build is asked about by macOS; the test does not save.
+    await wait(300)
+    const notNow = await probe(ui, '.notice.ask .text-btn', 1)
+    await click(ui, '.notice.ask .text-btn', 1)
+    check('Not now puts the offer away', await until(async () => (await count(ui, '.notice.ask')) === 0, 3000), `button ${JSON.stringify(notNow)}; notice now: ${await js<string>(ui, `document.querySelector('.notice')?.textContent ?? 'none'`)}`)
+    check('the page cannot reach the password store', (await wc.executeJavaScript(`typeof require === 'undefined' && typeof ipcRenderer === 'undefined' && !('brewse' in window)`)) === true)
+
+    // Find in page.
+    shell.ui.webContents.send('find:open', {})
+    await wait(200)
+    await type(ui, '.find-input', 'alpha')
+    check('find in page counts the matches', await until(async () => (await js<string>(ui, `document.querySelector('.find-count')?.textContent ?? ''`)) === '1 of 2', 3000), await js<string>(ui, `document.querySelector('.find-count')?.textContent ?? ''`))
+    await pressEscape(ui)
+    check('Escape closes find', await until(async () => (await count(ui, '.notice.find')) === 0, 1500))
+
+    // Permissions: a site asking for the location is asked of you, in the row, and the answer is kept.
+    void wc.executeJavaScript(`navigator.geolocation.getCurrentPosition(() => {}, () => {})`, true)
+    const asked = await until(async () => (await js<string>(ui, `document.querySelector('.notice.ask')?.textContent ?? ''`)).includes('location'), 4000)
+    check('a site that asks for your location is asked of you', asked, await js<string>(ui, `document.querySelector('.notice')?.textContent ?? 'no notice'`))
+    await click(ui, '.notice.ask .text-btn', 0)
+    check('Block answers it, and is remembered for the site', await until(async () => (await count(ui, '.notice.ask')) === 0, 2000))
+
+    // Downloads: saved to Downloads under their own name; a file that can run code waits to be kept.
+    wc.downloadURL(`${base}/file.txt`)
+    const got = await until(async () => (await count(ui, '.downloads')) === 1, 5000)
+    check('a download shows in the row', got)
+    wc.downloadURL(`${base}/tool.command`)
+    await wait(800)
+    shell.ui.webContents.send('app:library', { section: 'downloads' })
+    await click(ui, '.downloads')
+    const listed = await until(async () => (await count(ui, '.dl-row')) >= 2, 4000)
+    check('the library lists downloads', listed, `${await count(ui, '.dl-row')} listed`)
+    check('a file that can run code is held until you keep it', (await count(ui, '.dl-row.warn')) === 1)
+    const path = await js<string>(ui, `document.querySelector('.dl-row.done .dl-name')?.textContent ?? ''`)
+    check('a finished download is listed as done', path === 'brewse-selftest.txt', path || 'none done')
+    await click(ui, '.dl-row.warn .text-btn')
+    await pressEscape(ui)
+    for (const name of ['brewse-selftest.txt', 'brewse-selftest.command']) {
+      const { app } = await import('electron')
+      const file = `${app.getPath('downloads')}/${name}`
+      if (existsSync(file)) rmSync(file)
+    }
+
+    // Tabs: pin, close and bring back.
+    await until(() => shell.layout.mode === 'browse')
+    tabs.setPinned(page.id, true)
+    check('a pinned tab moves to the front of the row', await until(async () => (await js<string>(ui, `document.querySelector('.word.tab')?.classList.contains('pinned') ? 'yes' : 'no'`)) === 'yes', 2000))
+    tabs.setPinned(page.id, false)
+    tabs.close(page.id)
+    await wait(300)
+    const back = tabs.reopen()
+    check('a closed tab can be brought back, where it was', !!back && back.url.startsWith(base), back?.url ?? 'nothing to reopen')
+    if (back) tabs.close(back.id)
+    server.close()
+
+    // A certificate that cannot be trusted is a warning, not a page; going on anyway works only from the warning.
+    const bad = tabs.create({ url: 'https://expired.badssl.com/' })
+    const titled = () => tabs.get(bad.id)!.view!.webContents.executeJavaScript(`document.title`).catch(() => '')
+    let warned = await until(async () => (await titled()) === 'Privacy error', 12000)
+    // The test site sometimes drops the connection; that is a network error page, so try once more.
+    if (!warned) {
+      tabs.reload(bad.id)
+      warned = await until(async () => (await titled()) === 'Privacy error', 12000)
+    }
+    check('a site with a bad certificate shows a warning instead', warned)
+    if (warned) {
+      await tabs.get(bad.id)!.view!.webContents.executeJavaScript(`document.getElementById('proceed').click()`)
+      check('choosing to visit anyway goes on to the site', await until(() => !tabs.info(bad.id)?.loading && /expired/.test(tabs.get(bad.id)!.view!.webContents.getTitle()), 12000), tabs.get(bad.id)!.view!.webContents.getTitle())
+    }
+    tabs.close(bad.id)
+    await wait(300)
+  }
+
+  // ---- windows: a private window is a window of its own, and keeps nothing ---------------------------
+  {
+    const { BaseWindow, WebContentsView: View } = await import('electron')
+    const before = BaseWindow.getAllWindows().length
+    await js(ui, `window.brewse.invoke('app:new-window', { private: true })`)
+    const opened = await until(() => BaseWindow.getAllWindows().length === before + 1, 4000)
+    check('New Private Window opens a window of its own', opened, `${BaseWindow.getAllWindows().length} windows`)
+    const win = BaseWindow.getAllWindows().find((w) => w !== shell.win)
+    const pui = win?.contentView.children.find((c) => c instanceof View) as WebContentsView | undefined
+    if (win && pui) {
+      await until(async () => (await pui.webContents.executeJavaScript(`!!document.querySelector('.home')`).catch(() => false)) === true, 6000)
+      await wait(500)
+      check(
+        'it says it is private, and its new tab says nothing is kept',
+        await until(async () => (await pui.webContents.executeJavaScript(`!!document.querySelector('.window-badge.private') && document.querySelector('.home-greet')?.textContent === 'Private window'`)) === true, 4000),
+        await pui.webContents.executeJavaScript(`JSON.stringify({ badge: document.querySelector('.window-badge')?.outerHTML ?? null, greet: document.querySelector('.home-greet')?.textContent ?? null, route: document.documentElement.dataset.route })`),
+      )
+      check('it offers no tasks', (await pui.webContents.executeJavaScript(`!document.querySelector('[data-nav="ask"]') && !document.querySelector('.words.tasks')`)) === true)
+      win.close()
+      check('closing it leaves the first window as it was', await until(() => BaseWindow.getAllWindows().length === before, 3000) && !shell.win.isDestroyed())
+    }
+  }
 
   // ---- the last tab -----------------------------------------------------------------------------
   for (let i = 0; i < 6 && userTabs().some((t) => !tabs.isBlank(t.id)); i++) {
     await click(ui, '.word.tab.current .word-x')
     await wait(200)
   }
-  check('closing every tab leaves one empty tab, never an empty window', (await until(() => userTabs().length === 1 && tabs.isBlank(tabs.activeId))) && (await count(ui, '.start-input')) === 1, `${userTabs().length} tabs`)
+  check('closing every tab leaves one empty tab, never an empty window', (await until(() => userTabs().length === 1 && tabs.isBlank(tabs.activeId))) && (await count(ui, '.home-input')) === 1, `${userTabs().length} tabs`)
 
   check('the interface reported no errors while all this happened', errors.length === 0, errors.slice(0, 4).join(' | '))
   const failed = results.filter((r) => !r.ok)

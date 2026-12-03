@@ -81,7 +81,9 @@ export type Expectation =
   | { jev: string }
 
 export interface Action {
-  op: 'click' | 'type' | 'select' | 'press' | 'hover' | 'scroll' | 'goto' | 'back' | 'forward' | 'reload' | 'wait' | 'dialog'
+  op: 'click' | 'type' | 'select' | 'press' | 'hover' | 'scroll' | 'goto' | 'back' | 'forward' | 'reload' | 'wait' | 'dialog' | 'upload'
+  /** For upload: files on this Mac to put in the file field. */
+  files?: string[]
   /** Element id from the latest state. */
   id?: number
   /** Or a description of the element, grounded by Jev. */

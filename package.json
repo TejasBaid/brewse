@@ -16,19 +16,24 @@
     "headless": "electron . --headless",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "selftest": "electron-vite build && electron . --selftest --user-data=${TMPDIR:-/tmp}/brewse-selftest --url=https://example.com --urls=https://en.wikipedia.org/wiki/Espresso",
-    "bench": "node bench/run.mjs"
+    "bench": "node bench/run.mjs",
+    "dist": "electron-vite build && electron-builder --mac",
+    "dist:dir": "electron-vite build && electron-builder --mac --dir",
+    "release": "electron-vite build && electron-builder --mac --publish always"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.322",
     "@anthropic-ai/sdk": "*",
     "@ghostery/adblocker-electron": "^2.20.3",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "electron-updater": "^6.8.11",
     "solid-js": "^1.9.19",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
     "electron": "^45.3.0",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",

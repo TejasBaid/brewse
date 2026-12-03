@@ -48,13 +48,7 @@ export class Tasks {
   private live = new Map<string, Live>()
 
   constructor(private db: DatabaseSync) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS tasks (
-        id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL, mode TEXT NOT NULL,
-        created INTEGER NOT NULL, at INTEGER NOT NULL, headline TEXT NOT NULL DEFAULT '',
-        steps INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0,
-        page_url TEXT, claude_session TEXT, items TEXT NOT NULL DEFAULT '[]', workers TEXT NOT NULL DEFAULT '[]');
-    `)
+    // The table is made, and kept up to date, by the store's migrations (see store.ts).
     // Anything that was still going when Brewse last closed did not finish.
     db.prepare("UPDATE tasks SET status = 'stopped' WHERE status IN ('running', 'waiting')").run()
   }
@@ -78,6 +72,7 @@ export class Tasks {
       claudeSession: (r['claude_session'] as string | null) ?? undefined,
       items: JSON.parse(String(r['items'])) as TaskItem[],
       workers: JSON.parse(String(r['workers'])) as Live['workers'],
+      pages: JSON.parse(String(r['pages'] ?? '[]')) as Live['pages'],
     }
     return task
   }
@@ -87,12 +82,12 @@ export class Tasks {
     task.timer = undefined
     this.db
       .prepare(
-        `INSERT INTO tasks (id, title, status, mode, created, at, headline, steps, ms, page_url, claude_session, items, workers)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO tasks (id, title, status, mode, created, at, headline, steps, ms, page_url, claude_session, items, workers, pages)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title = excluded.title, status = excluded.status, mode = excluded.mode, at = excluded.at, headline = excluded.headline,
-           steps = excluded.steps, ms = excluded.ms, page_url = excluded.page_url, claude_session = excluded.claude_session, items = excluded.items, workers = excluded.workers`,
+           steps = excluded.steps, ms = excluded.ms, page_url = excluded.page_url, claude_session = excluded.claude_session, items = excluded.items, workers = excluded.workers, pages = excluded.pages`,
       )
-      .run(task.id, task.title, task.status, task.mode, task.created, task.at, task.headline, task.steps, task.ms, task.pageUrl ?? null, task.claudeSession ?? null, JSON.stringify(task.items), JSON.stringify(task.workers))
+      .run(task.id, task.title, task.status, task.mode, task.created, task.at, task.headline, task.steps, task.ms, task.pageUrl ?? null, task.claudeSession ?? null, JSON.stringify(task.items), JSON.stringify(task.workers), JSON.stringify(task.pages ?? []))
   }
 
   private touch(task: Live, now = false): void {
@@ -107,7 +102,7 @@ export class Tasks {
     if (!task) {
       if (e.type !== 'session') return
       const now = Date.now()
-      task = { id: e.session, title: e.title, status: e.status, mode: e.mode, created: now, at: now, headline: '', steps: 0, ms: 0, items: [], workers: [] }
+      task = { id: e.session, title: e.title, status: e.status, mode: e.mode, created: now, at: now, headline: '', steps: 0, ms: 0, items: [], workers: [], pages: [] }
     }
     this.live.set(e.session, task)
     const items = task.items
@@ -144,7 +139,7 @@ export class Tasks {
       }
       case 'approval':
         task.status = 'waiting'
-        items.push({ kind: 'approval', id: e.id, summary: e.summary, detail: e.detail })
+        items.push({ kind: 'approval', id: e.id, summary: e.summary, detail: e.detail, tab: e.tab, turn: e.turn })
         break
       case 'done':
         task.status = e.ok ? 'done' : 'error'
@@ -164,6 +159,7 @@ export class Tasks {
         task.items.push({ kind: 'files', folder: e.folder, files: e.files })
         break
       case 'attach':
+      case 'handoff':
         break
     }
     task.steps = task.items.filter((i) => i.kind === 'step').length
@@ -187,6 +183,23 @@ export class Tasks {
     this.live.set(session, task)
     task.pageUrl = url
     this.touch(task)
+  }
+
+  /** The pages a task had open when it was put away, so it can open them again later. */
+  setPages(session: string, pages: { url: string; title: string }[]): void {
+    const task = this.live.get(session) ?? this.row(session)
+    if (!task) return
+    this.live.set(session, task)
+    task.pages = pages.filter((p) => /^https?:/.test(p.url)).slice(0, 12)
+    this.touch(task, true)
+  }
+
+  /** Forget finished tasks older than a number of days. */
+  expire(days: number): void {
+    if (days <= 0) return
+    const cutoff = Date.now() - days * 86_400_000
+    for (const [id, task] of this.live) if (task.at < cutoff && task.status !== 'running' && task.status !== 'waiting') this.live.delete(id)
+    this.db.prepare("DELETE FROM tasks WHERE at < ? AND status NOT IN ('running', 'waiting')").run(cutoff)
   }
 
   setClaudeSession(session: string, claudeSession: string): void {

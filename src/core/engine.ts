@@ -33,7 +33,7 @@ export interface Session {
   log: RecordedStep[]
   stats: { claudeSteps: number; jevSteps: number; codeSteps: number; shadowAgree: number; shadowMiss: number; jev: JevShare }
   /** Ask the user to approve a risky action. Resolves false when declined or when nobody can be asked. */
-  approve?: (summary: string, detail: string) => Promise<boolean>
+  approve?: (summary: string, detail: string, extra?: { tab?: string; turn?: boolean }) => Promise<boolean>
 }
 
 export const noJev = (): JevShare => ({ decisions: 0, ms: 0, spared: 0, reads: 0, grounded: 0, cleared: 0, checks: 0 })
@@ -60,6 +60,18 @@ export class Engine {
     const view = Object.create(s) as Session
     view.current = null
     return view
+  }
+
+  /**
+   * A page a session opened was handed to the user (it ended there, or the user took it over).
+   * The session may still work on it, as on any page of theirs it was pointed at.
+   */
+  adopted(tab: string): void {
+    for (const s of this.sessions.values()) {
+      if (!s.owned.delete(tab)) continue
+      s.attached.add(tab)
+      this.onAttach(s, tab)
+    }
   }
 
   /** Point a session at a tab of the user's from the start: the request is about that page. */
@@ -399,6 +411,21 @@ export class Engine {
       } else if (ELEMENT_OPS.has(a.op) && a.id != null && description && this.jev.available && s.mode !== 'fast') {
         // Shadow mode: ask Jev the same question in the background and score it against what Claude does.
         shadow = ground(this.jev, description, prev).catch(() => null)
+      }
+
+      // Files go out only from where a task may read, and only by their full, real path.
+      if (a.op === 'upload') {
+        const { judgeRead } = await import('./files')
+        const { existsSync } = await import('node:fs')
+        const { homedir } = await import('node:os')
+        const policy = s.files ?? { workDir: homedir(), agentDir: homedir() }
+        a.files = (a.files ?? []).map((f) => f.replace(/^~(?=\/)/, homedir()))
+        const refused = a.files.find((f) => !f.startsWith('/') || !existsSync(f) || judgeRead(f, policy).verdict === 'deny')
+        if (refused) {
+          lines.push(`${n} NOT DONE: ${refused} cannot be uploaded (it does not exist, is not a full path, or is a file Brewse keeps private).`)
+          ok = false
+          break
+        }
       }
 
       // 2. Risk gate, decided from the control itself.

@@ -3,7 +3,7 @@ import type { EffortMode } from '../../shared/protocol'
 import { bridge } from './bridge'
 import { Markdown } from './markdown'
 import { jevLine } from './jev'
-import { answerApproval, ask, composerFocus, currentSession, mode, setMode, stop, type Item } from './store'
+import { answerApproval, ask, composerFocus, currentSession, mode, openTask, pagesOf, setMode, stop, tabs, type Item } from './store'
 
 const MODES: { id: EffortMode; label: string; hint: string }[] = [
   { id: 'auto', label: 'Auto', hint: 'Claude and Jev share the work: Jev sizes up the request, reads pages for Claude, finds controls and clears notices' },
@@ -80,11 +80,24 @@ export function Conversation(props: { variant?: 'side' | 'center' } = {}): JSX.E
         {/* In chat mode the request itself is the heading, so the title would only repeat it. */}
         <span class="panel-title">{center() ? '' : (session()?.title ?? '')}</span>
         <Show when={!center()}>
+          {/* The same conversation, given the whole window, with every page it works in shown live. */}
+          <Show when={session()}>
+            <button class="text-btn" title="Show this conversation with every page it is working in" onClick={() => void openTask(session()!.id, { expand: true })}>
+              Expand
+            </button>
+          </Show>
           <button class="text-btn" onClick={() => bridge.invoke('layout:set', { panel: 0 })}>
             Close
           </button>
         </Show>
       </header>
+      {/* Beside a page, the other pages the conversation opened for itself are not on screen; say so, and offer them. */}
+      <Show when={!center() && session() && pagesOf(session()!.id).length > 0}>
+        <button class="panel-pages" onClick={() => void openTask(session()!.id, { expand: true })}>
+          {session()!.status === 'running' ? 'Working in' : 'Used'} {pagesOf(session()!.id).length} other {pagesOf(session()!.id).length === 1 ? 'page' : 'pages'}
+          <span class="panel-pages-go">Watch</span>
+        </button>
+      </Show>
 
       <div class="transcript" ref={scroller} onScroll={() => (pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40)}>
         <Show
@@ -119,19 +132,24 @@ export function Conversation(props: { variant?: 'side' | 'center' } = {}): JSX.E
                   {(() => {
                     const a = item as Extract<Item, { kind: 'approval' }>
                     return (
-                      <div class="approval" classList={{ answered: !!a.answered }}>
-                        <div class="approval-title">Before I go on</div>
+                      <div class="approval" classList={{ answered: !!a.answered, turn: !!a.turn }}>
+                        <div class="approval-title">{a.turn ? 'Your turn' : 'Before I go on'}</div>
                         <div class="approval-summary">{a.summary}</div>
                         <Show when={a.detail}>
                           <div class="approval-detail">{a.detail}</div>
                         </Show>
-                        <Show when={!a.answered} fallback={<div class="approval-answer">{a.answered === 'allow' ? 'Allowed' : 'Declined'}</div>}>
+                        <Show when={!a.answered} fallback={<div class="approval-answer">{a.turn ? (a.answered === 'allow' ? 'Done' : 'Cancelled') : a.answered === 'allow' ? 'Allowed' : 'Declined'}</div>}>
                           <div class="approval-actions">
+                            <Show when={a.turn && a.tab && tabs.tabs.some((t) => t.id === a.tab)}>
+                              <button class="text-btn allow" onClick={() => bridge.invoke('tabs:activate', a.tab)}>
+                                Go to page
+                              </button>
+                            </Show>
                             <button class="text-btn allow" onClick={() => answerApproval(session()!.id, a.id, true)}>
-                              Allow
+                              {a.turn ? 'Done, continue' : 'Allow'}
                             </button>
                             <button class="text-btn" onClick={() => answerApproval(session()!.id, a.id, false)}>
-                              Decline
+                              {a.turn ? 'Cancel' : 'Decline'}
                             </button>
                           </div>
                         </Show>

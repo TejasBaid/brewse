@@ -862,5 +862,22 @@
     return { ok: true }
   }
 
-  globalThis.__brewse = { snapshot, resolve, setSelect, setValue, prepareType, waitQuiet, expect, read, find, describe, locate, scrollTo, ready: () => document.readyState, docId: () => docId }
+  /** The file field an element stands for: the field itself, the one inside it, or the one its label points at. Returned as a node, not by value. */
+  function fileInput(id) {
+    const el = elementOf(id)
+    if (!el) return null
+    const isFile = (n) => n && n.tagName === 'INPUT' && n.type === 'file'
+    if (isFile(el)) return el
+    const inside = el.querySelector && el.querySelector('input[type=file]')
+    if (inside) return inside
+    const label = el.closest && el.closest('label')
+    if (label && isFile(label.control)) return label.control
+    const form = el.closest && el.closest('form')
+    const inForm = form && form.querySelectorAll('input[type=file]')
+    if (inForm && inForm.length === 1) return inForm[0]
+    const all = document.querySelectorAll('input[type=file]')
+    return all.length === 1 ? all[0] : null
+  }
+
+  globalThis.__brewse = { fileInput, snapshot, resolve, setSelect, setValue, prepareType, waitQuiet, expect, read, find, describe, locate, scrollTo, ready: () => document.readyState, docId: () => docId }
 })()

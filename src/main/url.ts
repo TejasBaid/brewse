@@ -13,6 +13,11 @@ export function resolveInput(input: string): string {
   return SEARCH + encodeURIComponent(text)
 }
 
+/** A search for some words, with the search engine in use. */
+export function searchUrl(text: string): string {
+  return SEARCH + encodeURIComponent(text)
+}
+
 export function looksLikeUrl(input: string): boolean {
   return !resolveInput(input).startsWith(SEARCH)
 }

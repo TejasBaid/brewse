@@ -2,7 +2,7 @@ import { For, Match, Show, Switch, createComputed, createEffect, createMemo, cre
 import type { EffortMode } from '../../shared/protocol'
 import { bridge } from './bridge'
 import { Markdown } from './markdown'
-import { activeTab, answerApproval, ask, initAgent, initShell, lastTurn, layout, markSeen, mode, openTask, sessions, setMode, stop, threadFor, type Session } from './store'
+import { activeTab, answerApproval, ask, initAgent, initShell, lastTurn, layout, markSeen, mode, openTask, sessions, setMode, stop, tabs, threadFor, type Session } from './store'
 
 // The dock lives in the layer above the page and rises from its bottom edge.
 // It is how a task is given, and how its outcome is delivered:
@@ -100,8 +100,11 @@ export function Dock(): JSX.Element {
   let leaveTimer: ReturnType<typeof setTimeout> | undefined
   let hoverTimer: ReturnType<typeof setTimeout> | undefined
 
-  // A task about the page in view is shown beside that page, so the dock leaves it alone.
-  const mine = (s: Session) => !s.attached
+  // A task about the page in view is shown beside that page, so the dock leaves it alone; one that ended on
+  // a page it handed over is still the dock's to announce, since you may be somewhere else.
+  const mine = (s: Session) => !s.attached || !!s.folded
+  /** No tasks in a private window. */
+  const [privateWindow, setPrivateWindow] = createSignal(false)
   const running = createMemo(() => sessions.list.filter((s) => mine(s) && s.status === 'running'))
   const waiting = createMemo(() => sessions.list.find((s) => mine(s) && s.status === 'waiting' && lastTurn(s).pending))
   const byId = (id: string | null) => sessions.list.find((s) => s.id === id)
@@ -122,6 +125,7 @@ export function Dock(): JSX.Element {
   })
 
   const phase = createMemo<Phase>(() => {
+    if (privateWindow()) return 'hidden'
     if (expanding()) return 'expanding'
     if (inTaskView()) return 'hidden'
     if (waiting()) return 'approval'
@@ -196,7 +200,9 @@ export function Dock(): JSX.Element {
       for (const s of sessions.list) {
         const was = previous.get(s.id)
         const finished = (was === 'running' || was === 'waiting') && s.status !== 'running' && s.status !== 'waiting'
-        if (finished && mine(s) && !inTaskView()) {
+        // A task that handed you the page you are on, with its conversation open beside it, has nothing more to announce.
+        const beside = s.folded && s.attached === tabs.activeId && layout().panel > 0
+        if (finished && mine(s) && !inTaskView() && !beside) {
           if (s.status === 'done' && isResult(lastTurn(s).answer)) setSheet(s.id)
           else {
             clearTimeout(lingerTimer)
@@ -209,7 +215,15 @@ export function Dock(): JSX.Element {
     }),
   )
 
-  const run = async (text: string, where: 'page' | 'task' = scope()) => {
+  /**
+   * Start a request. Where it was asked decides where you end up:
+   *   about this page     its conversation opens beside the page
+   *   a task, from a page you stay on the page; the task gets its word in the row and the line shows its progress
+   *                       (⌘Enter, or `watch`, takes you to it instead)
+   *   a task, from a new tab or the address field: there is nothing to stay on, so you are taken to it,
+   *                       and the empty tab it was asked from gives way to it
+   */
+  const run = async (text: string, where: 'page' | 'task' = scope(), opts: { watch?: boolean; closeBlank?: string | null } = {}) => {
     const prompt = text.trim()
     if (!prompt) return
     const tab = where === 'page' ? pageTab() : undefined
@@ -219,9 +233,12 @@ export function Dock(): JSX.Element {
     setSheet(null)
     const id = await ask(prompt, { scope: tab ? 'page' : 'task' })
     if (!id) return
-    // A request made on a page opens beside that page. A task is a place of its own, and you are taken there.
-    if (tab) void bridge.invoke('app:open-thread', { id, tab: tab.id })
-    else openTask(id)
+    if (tab) return void bridge.invoke('app:open-thread', { id, tab: tab.id })
+    const onPage = layout().mode === 'browse' && !!pageTab()
+    if (opts.watch || !onPage) {
+      await openTask(id)
+      if (opts.closeBlank && tabs.tabs.some((t) => t.id === opts.closeBlank)) void bridge.invoke('tabs:close', opts.closeBlank)
+    }
   }
 
   const closeSheet = () => {
@@ -273,7 +290,8 @@ export function Dock(): JSX.Element {
     // Clicking back into the page puts an unused field away.
     window.addEventListener('blur', () => phase() === 'prompt' && !draft().trim() && setPrompting(false))
     // Typed into a new tab or the address field: a task of its own.
-    bridge.on('dock:run', ({ prompt }: { prompt: string }) => void run(prompt, 'task'))
+    bridge.on('dock:run', ({ prompt, closeBlank }: { prompt: string; closeBlank?: string | null }) => void run(prompt, 'task', { watch: true, closeBlank }))
+    void bridge.invoke<{ window: { private: boolean } }>('app:info').then((i) => setPrivateWindow(!!i.window?.private))
     // Development screenshots: go from the result into the task.
     bridge.on('dock:dev-open', () => open(sheet()))
     bridge.on('dock:dev-hover', () => setHovered(true))
@@ -313,7 +331,7 @@ export function Dock(): JSX.Element {
               ref={input}
               class="dock-input"
               rows={1}
-              placeholder={scope() === 'page' ? 'Ask about this page, or have Brewse work on it' : 'What should Brewse do?'}
+              placeholder={scope() === 'page' ? 'Ask about this page, or have Brewse work on it' : canPage() ? 'A task of its own. It runs while you browse' : 'What should Brewse do?'}
               value={draft()}
               onInput={(e) => {
                 setDraft(e.currentTarget.value)
@@ -323,7 +341,10 @@ export function Dock(): JSX.Element {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                   e.preventDefault()
-                  void run(draft())
+                  void run(draft(), scope(), { watch: e.metaKey })
+                } else if (e.key === 'Backspace' && !draft() && scope() === 'page') {
+                  e.preventDefault()
+                  setScope('task')
                 } else if (e.key === 'Tab' && canPage()) {
                   e.preventDefault()
                   setScope(scope() === 'page' ? 'task' : 'page')
@@ -332,14 +353,26 @@ export function Dock(): JSX.Element {
             />
             <div class="dock-row">
               <div class="modes">
-                {/* Where the request goes. Shown only when there is a choice. */}
+                {/* What the request is about. On a page, the page is attached; take it off and the request is a task of its own. */}
                 <Show when={canPage()}>
-                  <button class="text-btn scope" classList={{ on: scope() === 'page' }} title="About this page. The conversation opens beside it and stays with this tab. (Tab switches)" onClick={() => setScope('page')}>
-                    This page
-                  </button>
-                  <button class="text-btn scope" classList={{ on: scope() === 'task' }} title="A task of its own, with its own pages. (Tab switches)" onClick={() => setScope('task')}>
-                    New task
-                  </button>
+                  <Show
+                    when={scope() === 'page'}
+                    fallback={
+                      <button class="context-chip off" title="Attach the page in view (Tab)" onClick={() => setScope('page')}>
+                        + This page
+                      </button>
+                    }
+                  >
+                    <span class="context-chip" title="The request is about this page; its conversation stays with this tab">
+                      <Show when={pageTab()?.favicon}>
+                        <img src={pageTab()!.favicon} alt="" draggable={false} />
+                      </Show>
+                      <span class="context-name">{pageTab()?.title || pageTab()?.url}</span>
+                      <button class="context-x" aria-label="Not about this page: make it a task of its own" title="Make it a task of its own (Tab)" onClick={() => setScope('task')}>
+                        ×
+                      </button>
+                    </span>
+                  </Show>
                   <span class="modes-rule" />
                 </Show>
                 <For each={MODES}>
@@ -371,7 +404,7 @@ export function Dock(): JSX.Element {
                           </button>
                         </Show>
                         <button class="text-btn on" onClick={() => open(task.id)}>
-                          Open task
+                          {task.folded ? 'Go to page' : 'Open task'}
                         </button>
                       </span>
                     </div>
@@ -393,15 +426,21 @@ export function Dock(): JSX.Element {
           </Match>
 
           <Match when={panelPhase() === 'approval'}>
-            <div class="dock-label">Before I go on</div>
+            <div class="dock-label">{approval()?.turn ? `Your turn · ${waiting()?.title ?? ''}` : 'Before I go on'}</div>
             <div class="dock-ask">{approval()?.summary}</div>
             <div class="dock-detail">{approval()?.detail}</div>
             <div class="dock-row start">
+              {/* It is your turn on a page of the task's: go there, do it, and say so. */}
+              <Show when={approval()?.turn && approval()?.tab && tabs.activeId !== approval()?.tab}>
+                <button class="text-btn on" onClick={() => bridge.invoke('tabs:activate', approval()!.tab)}>
+                  Go to page
+                </button>
+              </Show>
               <button class="text-btn on" onClick={() => approval() && answerApproval(waiting()!.id, approval()!.id, true)}>
-                Allow
+                {approval()?.turn ? 'Done, continue' : 'Allow'}
               </button>
               <button class="text-btn" onClick={() => approval() && answerApproval(waiting()!.id, approval()!.id, false)}>
-                Decline
+                {approval()?.turn ? 'Cancel' : 'Decline'}
               </button>
             </div>
           </Match>
@@ -422,7 +461,7 @@ export function Dock(): JSX.Element {
               </span>
               <span class="sheet-actions">
                 <button class="text-btn on" onClick={() => open(sheet())}>
-                  Open task
+                  {sheetTask()?.folded ? 'Go to page' : 'Open task'}
                 </button>
                 <button class="text-btn" onClick={closeSheet}>
                   Close

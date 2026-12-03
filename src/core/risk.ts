@@ -13,6 +13,8 @@ const REVERSIBLE_ROLES = new Set(['link', 'tab', 'textbox', 'searchbox', 'combob
 /** Why this action needs the user's approval, or null when it does not. */
 export function riskOf(a: Action, el: ElNode | undefined): string | null {
   if (a.irreversible) return 'marked as irreversible'
+  // Sending a file off this Mac is always the user's call.
+  if (a.op === 'upload') return `sending ${a.files?.length === 1 ? 'a file' : `${a.files?.length ?? 0} files`} from this Mac to the site (${(a.files ?? []).map((f) => f.split('/').pop()).join(', ')})`
   if (!el) return null
   const name = el.name
   if (a.op === 'type' && (el.type === 'password' || SECRET_FIELD.test(name))) return `entering a secret into "${name || el.type}"`

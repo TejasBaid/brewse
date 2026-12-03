@@ -36,6 +36,8 @@ interface Run {
   title: string
   /** Sub-agents at work in this run. Each sees the session through its own view, so each keeps its own tab. */
   workers: Map<string, { view: Session; label?: string; done?: boolean }>
+  /** A page the task ended on, to be handed to the user as theirs when the run finishes. */
+  presented?: string
 }
 
 const SYSTEM_PROMPT = `You are Brewse's browsing agent. You work inside the user's own browser and carry out web tasks for them: finding things out, reading, filling forms, and acting on sites they are logged in to.
@@ -48,7 +50,8 @@ How to work:
 - You work with a partner, Jev: a model that cannot plan or write but makes small judgments in a fraction of a second. Hand it the work it is good at, and keep for yourself what needs thought. Jev reads a page for you (browser_read with a \`question\`: it returns the parts that matter, so ask precisely and ask again with a different question if the first misses). Jev finds the control you describe (\`target\`: describe the control itself, not the goal). Jev closes notices that lie over what you asked for. Jev judges a statement about the page (an \`expect\` with \`jev\`). What Jev hands back is chosen, not verified: you decide what it means. When a step comes back NOT DONE with candidate ids, pick the id yourself and continue.
 - Pass \`intent\` whenever you act by id. It is how Jev is scored against you on a site.
 - Before anything that spends money, sends a message, deletes, or submits something that cannot be taken back, the user is asked automatically. Set \`irreversible: true\` on such a step if you are unsure it will be caught.
-- If you hit a login wall, a captcha or two-factor prompt, say so and ask the user to handle it in the tab; use browser_tabs with show: true to bring it forward.
+- If only the user can do the next step on a page (a login wall, a captcha, a two-factor code, a choice that is theirs to make), call present_page with reason "your-turn" and a one-line message saying what to do. The page is put in front of them and you wait; when they say they are done, check the page and carry on.
+- When the outcome of the task is a page rather than an answer (a filled cart, a form ready for them to submit, a booking page, the document they asked you to open), call present_page with reason "result" on that page as your last step. It becomes one of the user's own tabs when you finish. Then say in one line what is there and what is left for them to do.
 - When a multi-step task has succeeded and is likely to be repeated, offer to save it as a routine.
 - Splitting work: when a task has parts that do not depend on each other and each needs its own pages (comparing several products, checking several sources, looking the same thing up on several sites), start one page-worker per part, all in the same turn, so they run side by side; the user watches each one in its own tab. Give each a brief that stands on its own: what to find or do, where, and what to report back. Do not split a task that has one thread, or steps that depend on each other. When the workers report, check their findings against each other and write one answer.
 
@@ -128,6 +131,14 @@ function findClaude(): string | undefined {
     if (!dir) continue
     const candidate = join(dir, 'claude')
     if (existsSync(candidate)) return candidate
+  }
+  // An installed Brewse carries its own Claude Code. It is unpacked beside the app's archive, because nothing
+  // can be run from inside the archive itself.
+  const root = process.env['BREWSE_APP_ROOT']
+  if (root) {
+    const unpacked = root.replace(/app\.asar$/, 'app.asar.unpacked')
+    const bundled = join(unpacked, 'node_modules', '@anthropic-ai', `claude-agent-sdk-darwin-${process.arch}`, 'claude')
+    if (existsSync(bundled)) return bundled
   }
   return undefined
 }
@@ -210,6 +221,37 @@ export function startAgent({ main, engine, tools, tasks, workRoot, ui }: Deps): 
       },
     )
 
+  /**
+   * Hands a page to the user: either the page the task ends on, which becomes theirs, or a page where only
+   * they can do the next step, in which case the task waits for them.
+   */
+  const presentTool = (run: Run) =>
+    tool(
+      'present_page',
+      'Hand one of your pages to the user. reason "result": the page itself is the outcome of the task; it becomes one of their own tabs when you finish, so make it your last step. reason "your-turn": only the user can do the next step there (sign in, a captcha, a code, a choice that is theirs); the page is shown to them and this call returns once they say they are done or decline.',
+      {
+        tab: z.string().optional().describe('The tab id. Defaults to your current tab.'),
+        reason: z.enum(['result', 'your-turn']),
+        message: z.string().describe('One short sentence for the user: what the page is, or exactly what they need to do on it.'),
+      },
+      async ({ tab, reason, message }) => {
+        const s = run.session
+        const id = tab ?? s.current
+        const sid = s.id
+        const step = `${sid}-s${++run.stepSeq}`
+        if (!id || !(s.owned.has(id) || s.attached.has(id))) return { content: [{ type: 'text' as const, text: `error: ${id ? `tab ${id} is not one of yours` : 'there is no current tab'}` }], isError: true }
+        if (reason === 'result') {
+          run.presented = id
+          emit({ type: 'step', session: sid, id: step, tool: 'present_page', summary: `Gave you the page: ${message}`, status: 'ok', by: 'code', tab: id })
+          return { content: [{ type: 'text' as const, text: 'The page will be handed to the user when you finish. Finish now: say in one line what is on it and what is left for them to do.' }] }
+        }
+        emit({ type: 'step', session: sid, id: step, tool: 'present_page', summary: `Waited for you: ${message}`, status: 'run', tab: id })
+        const done = (await s.approve?.(message, 'Do this on the page, then choose Continue. Brewse waits until you do.', { tab: id, turn: true })) ?? false
+        emit({ type: 'step', session: sid, id: step, tool: 'present_page', summary: `Waited for you: ${message}`, status: done ? 'ok' : 'error', tab: id })
+        return { content: [{ type: 'text' as const, text: done ? 'The user says they are done. Check the page before you carry on.' : 'The user declined or did not finish. Stop, and say what is needed.' }] }
+      },
+    )
+
   /** The browser tools, bound to one session, as an in-process MCP server. */
   const serverFor = (run: Run) =>
     createSdkMcpServer({
@@ -218,6 +260,7 @@ export function startAgent({ main, engine, tools, tasks, workRoot, ui }: Deps): 
       alwaysLoad: true,
       tools: [
         deliverTool(run),
+        presentTool(run),
         ...tools.map((def) =>
         // `worker` is not for the model: Brewse fills it in before the call runs, so that a
         // sub-agent's actions land in that sub-agent's own tab (see the PreToolUse hook below).
@@ -585,6 +628,9 @@ export function startAgent({ main, engine, tools, tasks, workRoot, ui }: Deps): 
     if (made.length) emit({ type: 'files', session: sid, folder: files.workDir, files: made })
     dropIfEmpty(files.workDir)
     // What Jev did for this request, so its part in the work is on the record beside Claude's.
+    // A page the task ended on is the outcome: it is handed over before the outcome is announced.
+    if (run.presented && run.session.owned.has(run.presented) && !run.abort.signal.aborted) emit({ type: 'handoff', session: sid, tab: run.presented })
+    run.presented = undefined
     const jev: JevShare = { decisions: share.decisions - before.decisions, ms: share.ms - before.ms, spared: share.spared - before.spared, reads: share.reads - before.reads, grounded: share.grounded - before.grounded, cleared: share.cleared - before.cleared, checks: share.checks - before.checks, size }
     emit({ type: 'done', session: sid, ok, ms: Date.now() - started, cost, jev: jev.decisions ? jev : undefined })
     emit({
@@ -615,11 +661,11 @@ export function startAgent({ main, engine, tools, tasks, workRoot, ui }: Deps): 
       // The task's own folder, where it may make files. It is created the first time something is put in it.
       s.files = { workDir: join(workRoot, folderName(run.title, s.id)), agentDir: cwd, made: new Set() }
       const created = run
-      s.approve = (summary, detail) =>
+      s.approve = (summary, detail, extra) =>
         new Promise<boolean>((resolve) => {
           const id = `${s.id}-a${created.approvals.size + 1}-${Date.now().toString(36)}`
           created.approvals.set(id, resolve)
-          emit({ type: 'approval', session: s.id, id, summary, detail })
+          emit({ type: 'approval', session: s.id, id, summary, detail, tab: extra?.tab, turn: extra?.turn })
         })
       runs.set(s.id, run)
     }

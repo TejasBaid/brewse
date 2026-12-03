@@ -42,8 +42,19 @@ export interface Session {
   attached?: string
   /** Sub-agents working on parts of the task side by side, each in its own tab. */
   workers?: Worker[]
-  /** Open: it has a word in the top row. A task that is closed is put away, not lost; it stays on the Tasks page. */
-  open?: boolean
+  /**
+   * Put away: it has no word in the top row and its own pages are closed. It stays on the Tasks page.
+   * A task is put away when it is closed, or by itself once it has been seen and left alone for a while.
+   */
+  retired?: boolean
+  /** Kept in the top row even once it has been seen. */
+  pinned?: boolean
+  /** When its outcome was first seen. */
+  seenAt?: number
+  /** It ended on a page, and that page became one of the user's tabs: the conversation now lives on that tab. */
+  folded?: boolean
+  /** The pages it had open when it was put away. */
+  pages?: { url: string; title: string }[]
   /** False for a task from an earlier day whose record has not been read from disk yet. */
   loaded?: boolean
   /** When it was first asked. */
@@ -52,6 +63,18 @@ export interface Session {
   headline?: string
   /** The page it was asked on, for a conversation that belongs to a page. */
   pageUrl?: string
+}
+
+/**
+ * Which tabs have their conversation open beside them. Each tab remembers this; going back to a tab shows
+ * it as it was left. Kept here, so a conversation can be opened beside a tab before the tab is in view.
+ */
+export const panelOpenOn = new Set<string>()
+/** A tab whose conversation was just asked to open, before the tab has come into view. */
+export const opening: { tab: string | null } = { tab: null }
+export function wantPanel(tab: string): void {
+  panelOpenOn.add(tab)
+  opening.tab = tab === tabs.activeId ? null : tab
 }
 
 /** Where a request goes: on with the conversation in view, to the page in view, or into a task of its own. */
@@ -75,7 +98,12 @@ function withSession(id: string, fn: (s: Session) => void): void {
 }
 
 export function initAgent(): void {
-  bridge.on('app:seen', ({ id }: { id: string }) => withSession(id, (s) => (s.unread = false)))
+  bridge.on('app:seen', ({ id }: { id: string }) =>
+    withSession(id, (s) => {
+      s.unread = false
+      s.seenAt ??= Date.now()
+    }),
+  )
   bridge.on('app:open-thread', ({ id }: { id: string }) => {
     setSessions('current', id)
     withSession(id, (s) => (s.unread = false))
@@ -95,9 +123,8 @@ export function initAgent(): void {
                 existing.status = e.status
                 existing.title = e.title || existing.title
               } else {
-                state.list.unshift({ id: e.session, title: e.title, status: e.status, mode: e.mode, items: [], open: true, loaded: true, created: Date.now(), at: Date.now() })
-                // A task that has just started is the one to look at, whichever part of the interface started it.
-                if (e.status === 'running') state.current = e.session
+                // It becomes the one in view only where it is opened: a task started from a page runs in the background.
+                state.list.unshift({ id: e.session, title: e.title, status: e.status, mode: e.mode, items: [], loaded: true, created: Date.now(), at: Date.now() })
               }
             }),
           )
@@ -106,13 +133,19 @@ export function initAgent(): void {
           withSession(e.session, (s) => {
             s.status = 'running'
             s.unread = false
+            // Carrying a task on brings it back into the row.
+            s.retired = false
+            s.seenAt = undefined
             s.at = Date.now()
             s.items.push({ kind: 'user', text: e.text })
           })
           break
         case 'attach':
           withSession(e.session, (s) => {
+            // A page the task had opened for itself has become the user's: the conversation goes with it.
+            if (tabs.tabs.find((t) => t.id === e.tab)?.session === e.session) s.folded = true
             s.attached = e.tab
+            s.retired = false
             s.pageUrl = tabs.tabs.find((t) => t.id === e.tab)?.url
           })
           break
@@ -148,7 +181,8 @@ export function initAgent(): void {
         case 'approval':
           withSession(e.session, (s) => {
             s.status = 'waiting'
-            s.items.push({ kind: 'approval', id: e.id, summary: e.summary, detail: e.detail })
+            s.retired = false
+            s.items.push({ kind: 'approval', id: e.id, summary: e.summary, detail: e.detail, tab: e.tab, turn: e.turn })
           })
           break
         case 'done':
@@ -182,7 +216,42 @@ export function threadFor(tabId: string | null | undefined): Session | undefined
 }
 
 /** A page conversation whose page is still open. It lives with that tab, not among the tasks. */
-export const isPageThread = (s: Session) => !!s.attached && tabs.tabs.some((t) => t.id === s.attached)
+export const isPageThread = (s: Session) => !!s.attached && tabs.tabs.some((t) => t.id === s.attached && t.owner === 'user')
+
+/**
+ * Where a conversation lives in the top row. Each lives in exactly one place:
+ * on its tab, when it belongs to a page of yours; as a word of its own among the
+ * tasks, while it matters; or nowhere, once it has been put away (it is still on
+ * the Tasks page).
+ */
+export function homeOf(s: Session): 'tab' | 'lane' | 'away' {
+  if (isPageThread(s)) return 'tab'
+  if (s.retired || s.loaded === false) return 'away'
+  return 'lane'
+}
+
+/** How much a task needs you, for ordering the row: a question first, then work under way, then news, then the rest. */
+export function urgency(s: Session): number {
+  if (s.status === 'waiting') return 0
+  if (s.status === 'running') return 1
+  if (s.unread) return 2
+  if (s.status === 'error') return 3
+  return 4
+}
+
+/** The tasks in the row, most urgent first, then newest. */
+export function laneTasks(): Session[] {
+  return sessions.list.filter((s) => homeOf(s) === 'lane').sort((a, b) => urgency(a) - urgency(b) || (b.at ?? 0) - (a.at ?? 0))
+}
+
+/** A task's own pages: the tabs it opened, which close when it is put away. */
+export const pagesOf = (id: string) => tabs.tabs.filter((t) => t.owner === 'agent' && t.session === id)
+
+/** A page the task is waiting for the user on: their turn to sign in, solve a captcha or choose. */
+export function turnOf(s: Session | undefined): Extract<Item, { kind: 'approval' }> | undefined {
+  const pending = lastTurn(s).pending
+  return pending?.turn ? pending : undefined
+}
 
 /**
  * Ask Brewse for something. Returns the session it runs in, or null if it could not be started.
@@ -277,11 +346,15 @@ export function taskPeeks(id: string): string[] {
  * with the pages it is working in live beside it. A conversation that belongs
  * to a page of yours opens beside that page instead.
  */
-export async function openTask(id: string): Promise<void> {
+export async function openTask(id: string, opts: { expand?: boolean } = {}): Promise<void> {
   await ensureLoaded(id)
   const s = sessions.list.find((x) => x.id === id)
-  withSession(id, (x) => (x.open = true))
-  if (s && isPageThread(s)) {
+  // A task that was put away comes back into the row when it is opened, unless it belongs to a page.
+  withSession(id, (x) => {
+    if (!isPageThread(x)) x.retired = false
+  })
+  if (s && isPageThread(s) && !opts.expand) {
+    wantPanel(s.attached!)
     setSessions('current', id)
     void bridge.invoke('app:open-thread', { id, tab: s.attached })
     return
@@ -290,10 +363,12 @@ export async function openTask(id: string): Promise<void> {
 }
 
 export function markSeen(id: string): void {
+  withSession(id, (x) => (x.seenAt ??= Date.now()))
   void bridge.invoke('app:seen', id)
 }
 
-/** Forget a task and close the tabs it opened. */
+export { withSession }
+
 /** The tasks kept from earlier, newest first. Each is a line until it is opened; then its record is read. */
 export async function loadTasks(): Promise<void> {
   const stored = await core<TaskSummary[]>('tasks.list').catch(() => [] as TaskSummary[])
@@ -301,7 +376,7 @@ export async function loadTasks(): Promise<void> {
     produce((state) => {
       for (const t of stored ?? []) {
         if (state.list.some((s) => s.id === t.id)) continue
-        state.list.push({ id: t.id, title: t.title, status: t.status, mode: t.mode, items: [], open: false, loaded: false, created: t.created, at: t.at, headline: t.headline, pageUrl: t.pageUrl })
+        state.list.push({ id: t.id, title: t.title, status: t.status, mode: t.mode, items: [], retired: true, loaded: false, created: t.created, at: t.at, headline: t.headline, pageUrl: t.pageUrl })
       }
       state.list.sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
     }),
@@ -318,6 +393,7 @@ async function ensureLoaded(id: string): Promise<void> {
     if (!record) return
     x.items = record.items
     x.workers = record.workers
+    x.pages = record.pages
   })
 }
 
@@ -334,16 +410,67 @@ export function headlineOf(s: Session): string {
     .trim()
 }
 
-/** Close a task: its word leaves the top row and its pages are closed. It stays on the Tasks page. */
+/**
+ * Put a task away: its word leaves the top row and its own pages close. What
+ * they were is kept with the task, so they can be opened again from it. Pages
+ * it handed to you are yours and stay. It stays on the Tasks page.
+ */
+export function retireTask(id: string): void {
+  const own = pagesOf(id)
+  const pages = own.filter((t) => /^https?:/.test(t.url)).map((t) => ({ url: t.url, title: t.title }))
+  if (pages.length) void core('tasks.setPages', { id, pages }).catch(() => {})
+  for (const t of own) void bridge.invoke('tabs:close', t.id)
+  withSession(id, (x) => {
+    x.retired = true
+    x.unread = false
+    x.pinned = false
+    if (pages.length) x.pages = pages
+  })
+}
+
+/** Close a task: it stops if it is working, and is put away. */
 export function closeTask(id: string): void {
-  for (const t of tabs.tabs) if (t.owner === 'agent' && t.session === id) void bridge.invoke('tabs:close', t.id)
   const s = sessions.list.find((x) => x.id === id)
   if (s?.status === 'running' || s?.status === 'waiting') stop(id)
-  withSession(id, (x) => {
-    x.open = false
-    x.unread = false
-  })
+  retireTask(id)
   if (sessions.current === id) setSessions('current', null)
+}
+
+/**
+ * A page of a task's becomes the user's, and the conversation goes with it: the
+ * tab joins their tabs with the conversation beside it, and the task's word
+ * leaves the row because the tab now carries it. The task's other pages close.
+ * Taking a page over while the task is working stops the task; replying beside
+ * the page carries it on from there.
+ */
+export function foldTask(id: string, tab: string, opts: { activate?: boolean } = {}): void {
+  const s = sessions.list.find((x) => x.id === id)
+  if (!s) return
+  if (s.status === 'running' || s.status === 'waiting') stop(id)
+  const others = pagesOf(id).filter((t) => t.id !== tab)
+  const pages = others.filter((t) => /^https?:/.test(t.url)).map((t) => ({ url: t.url, title: t.title }))
+  if (pages.length) void core('tasks.setPages', { id, pages }).catch(() => {})
+  for (const t of others) void bridge.invoke('tabs:close', t.id)
+  withSession(id, (x) => {
+    x.attached = tab
+    x.folded = true
+    x.retired = false
+  })
+  if (opts.activate) {
+    wantPanel(tab)
+    setSessions('current', id)
+  }
+  void bridge.invoke('tabs:adopt', { id: tab }).then(() => opts.activate && bridge.invoke('app:open-thread', { id, tab }))
+}
+
+/** A task's page goes to sleep once the task is done with it, to give back its memory. It wakes when looked at. */
+export function restPages(id: string): void {
+  const ids = pagesOf(id).map((t) => t.id)
+  if (ids.length) void bridge.invoke('tabs:sleep', ids)
+}
+
+export function pinTask(id: string, pinned: boolean): void {
+  withSession(id, (x) => (x.pinned = pinned))
 }
 
 /** Remove a task for good. */

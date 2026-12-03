@@ -2,8 +2,9 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
 // The UI talks to the main process through one narrow, generic bridge.
 // Only channels with these prefixes are allowed in either direction.
-const INVOKE = /^(tabs|layout|overlay|dock|core|app):/
-const LISTEN = /^(tabs|layout|overlay|dock|core|app):|^layout$/
+const PREFIXES = 'tabs|layout|overlay|dock|core|app|find|downloads|perm|sites|pw|prefs|keys|profiles|browser|ext|import|data|update|bookmarks'
+const INVOKE = new RegExp(`^(${PREFIXES}):`)
+const LISTEN = new RegExp(`^(${PREFIXES}):|^layout$`)
 
 contextBridge.exposeInMainWorld('brewse', {
   invoke(channel: string, payload?: unknown): Promise<unknown> {

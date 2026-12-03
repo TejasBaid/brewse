@@ -54,6 +54,7 @@ npm install
 cp .env.example .env      # add your JEV_API_KEY; leave ANTHROPIC_API_KEY empty to use Claude Code's login
 npm start                 # build and open Brewse
 npm run dev               # the same, with hot reload
+npm run dist:dir          # an unsigned Brewse.app in dist/ (see docs/RELEASING.md to sign and ship)
 ```
 
 Without a Jev key everything still works: Claude reads pages in slices and picks every control itself.
@@ -61,36 +62,51 @@ Without a Jev key everything still works: Claude reads pages in slices and picks
 | Shortcut | Action |
 |---|---|
 | ⌘K, or rest the pointer on the bottom edge | Ask Brewse: a field rises from the bottom of the page |
-| ⌘T / ⌘L | New tab (the field, your latest tasks, and the pages you go to as pictures) / edit the address in place |
+| ⌘T / ⌘N / ⇧⌘N | New tab / new window / new private window |
+| ⌘L | Edit the address in place |
+| ⌘F, ⌘G, ⇧⌘G | Find in page, next, previous |
+| ⇧⌘T | Reopen the last closed tab (or window) |
+| ⌘D / ⌥⌘B / ⌘Y | Bookmark this page / bookmarks / history |
 | ⌘J | Show or hide the conversation beside the page |
 | ⇧⌘\ | Every tab at once |
 | ⇧⌘K | Tasks: everything you have asked, kept |
-| ⌘1 to ⌘9, ⌃Tab | Go to a tab |
+| ⌘1 to ⌘9, ⌃Tab, ⇧⌘[ ], ⌥⌘← → | Go to a tab |
+| ⌘+ / ⌘- / ⌘0 | Zoom, remembered per site |
+| ⌘P, ⌘S | Print, save page |
 | ⌘, | Settings |
-| ⌘W, ⌘R, ⌘[, ⌘] | Close, reload, back, forward |
+| ⌘W, ⇧⌘W, ⌘R, ⇧⌘R, ⌘[, ⌘] | Close tab, close window, reload, reload ignoring cache, back, forward |
 
-In the command bar, Tab switches between browsing and asking, and ⌘Enter always asks.
+In the field on a new tab, Enter goes and ⌘Enter asks.
 
 ### Tabs and tasks
 
-There is no sidebar and no tab strip. The row at the top of the window holds two kinds of word. **Tabs** are pages you browse; the one you are on shows its address, and clicking it edits it. **Tasks** are things you asked Brewse to do; each shows its name and where it stands (`working`, `needs you`, `ready`). Choosing a tab shows a page; choosing a task shows its conversation, with the page it is working on floating at the top right (the real page at laptop width, scaled down) and a log of what it did.
+There is no sidebar and no tab strip. The row at the top of the window holds two kinds of word. **Tabs** are pages you own; the one you are on shows its address, and clicking it edits it. **Tasks** are things you asked Brewse to do, each with a word for where it stands (`working`, `needs you`, `your turn`, `ready`). Choosing a tab shows a page; choosing a task shows its conversation with the pages it is working in, live, beside it.
 
-Clicking the address edits it where it is. Clicking a task goes to it, and clicking it again goes back to the page; Escape does the same. Closing the last tab leaves a new empty one. The window is moved by the empty stretch of the top row or by its frame.
+Three rules keep the two straight:
 
-**All** (⇧⌘\) steps back to show everything at once: every tab as a picture of its page, every task as a line, and Settings. It is also where tabs go when there are more than fit in the row.
+- **Every conversation lives in one place.** A request about a page lives on that page's tab: its conversation opens beside the page, and the tab says how it is going. A task of its own has a word on the right. When a task ends on a page, that page becomes one of your tabs and the conversation moves onto it, so you end up with one thing in the row, not two.
+- **A page has one owner at a time.** The pages a task opens are the task's, and are shown inside it. You take one by choosing **Take over** (the task stops; reply beside the page to carry it on) or **Keep page** once it is done. Closing a task never closes a page you took.
+- **Brewse never moves you.** A task asked from a page runs in the background while you stay where you are; the line at the bottom shows its progress, and ⌘Enter runs it and takes you to it instead. You are only taken to a task when you asked from a new tab, where there was nothing to stay on; that empty tab gives way to the task.
 
-- **Where you ask decides what it is.** Asked on a page (⌘K, or rest the pointer on the bottom edge), a request belongs to that page: its conversation opens beside the page, stays with that tab, and is picked up again the next time you ask there. The field says so (`This page`), and `New task` or the Tab key switches it. Asked from a new tab, the address field or `New task`, it is a task of its own, and you are taken to its page.
-- **A page that is being worked on has a border round it** for as long as the work goes on, and its tab says `working`. The border holds still when Brewse is waiting for you.
-- **A task's page** shows its conversation with every page it is working in live beside it: one large, the others small beneath, each the real page at laptop width, scaled. Click a small one to make it the large one; `Open` shows it in full. The log lists what was done.
-- **Tasks that split.** When a task has independent parts (compare several products, check several sources), the agent hands each part to a sub-agent with a tab of its own, and they work side by side. Each live page carries the name of its part and a border while it works; the log lists each part's steps under its name.
-- **Tasks can make things, not only browse.** A task can read, write and edit files and run commands, the way a coding agent does, so "turn that page into a handout", "make a spreadsheet of these" or "build a small site from this" all work. Each task has a folder of its own in `~/Brewse`; the files it made are listed under its answer, to open or show in Finder.
-- **What a task may touch is decided in code, not by the model**, because a task reads web pages and a page can try to give it orders:
-  - Commands run in a sandbox. They can write only in the task's folder, cannot read your home folder apart from that folder, Desktop, Documents, Downloads and where programming tools live, and can reach package registries but not the wider web.
-  - A command that asks to run outside the sandbox is shown to you first.
-  - Files: a task reads and writes freely in its own folder, may add new files to Desktop, Documents and Downloads, asks before replacing a file of yours or going anywhere else, and is refused settings, keys, application data and system files.
-- **Tasks are kept.** The top row holds the tasks that are open, like tabs; closing one puts it away. **Tasks** (top right, ⇧⌘K) lists every task and page conversation there has been, by day, with what came of each; search it, open one to carry it on, or remove it for good. They survive quitting.
-- **If you leave a running task** to browse, a thin line runs along the bottom of the page. Rest the pointer on it to see what is going on, stop the task, or open it. When it finishes with an answer worth reading, a sheet rises over the lower half of the page; scroll it, or choose Open task, to go to the task.
+**How long a task stays in the row:** while it works or needs you, always, first. When it finishes it says `ready` until you look. Once you have seen it, it fades back and leaves the row ten minutes later, or sooner when the row is full. It is never lost: **Tasks** (⇧⌘K) lists everything, with what came of it and the pages it used, and opening one carries it on. **Keep in row** on a task stops it leaving. A finished task's pages go to sleep after a minute and a half and close when it leaves the row.
+
+- **Asking.** On a page, the field starts with that page attached (`On: page title ×`). Take it off (×, Tab or Backspace) and the request is a task of its own. Asked from a new tab or the address field, it is always a task of its own.
+- **Your turn.** When only you can do the next step (signing in, a captcha, a code), the task hands you the page with what to do, and waits. Do it, then choose **Done, continue**.
+- **A page being worked on has a border round it**, which holds still while Brewse waits for you.
+- **Tasks that split.** When a task has independent parts, sub-agents work on them side by side, each in a page of its own, shown live together.
+- **Tasks can make things**, not only browse: they can read and write files and run commands in a sandbox, in a folder of their own in `~/Brewse`. What a task may touch is decided in code: see the file and command rules in the code (`src/core/files.ts`).
 - **If it needs you** (a purchase, a message, a deletion), the question rises from the bottom and waits.
+
+### The browser around the pages
+
+- **Downloads** go to your Downloads folder, show in the row while they run, and are listed under History → Downloads. A file that can run code (an app, an installer, a script) is held aside until you choose to keep it.
+- **Passwords** are offered to be saved when you sign in, and filled from the top row next time. They are encrypted with a key in your Keychain, and seeing one in Settings takes Touch ID. The agent never sees them. Passwords can be imported from a CSV export.
+- **Site permissions**: a site asking for your camera, microphone, location, notifications or screen is asked of you in the top row; the answer is kept per site and can be changed in Settings. Private windows ask every time.
+- **Warnings**: Safe Browsing (with a key) warns before deceptive and harmful sites, using a list kept on this Mac; certificate errors and network errors get pages of their own; a page that crashes says so and reloads.
+- **Windows and profiles**: several windows, private windows (nothing kept, no tasks), and profiles with separate sign-ins.
+- **History, bookmarks, import** from Chrome, Arc, Brave, Edge, Vivaldi and Safari, find in page, per-site zoom, pinned tabs, drag to reorder, mute, reopen closed tabs, print and PDF, the PDF viewer, spell check, and Chrome extensions that work through content scripts (there are no toolbar buttons for extensions yet).
+- **Keys** (Anthropic, Jev, Safe Browsing) are set in Settings → Agent and kept encrypted with a key in your Keychain. A key in `.env` takes precedence, for development.
+- **Updates, crash reports and logs**: installed copies update themselves; crash reports are sent only if you turn them on and a server is configured; logs stay on this Mac. See [docs/RELEASING.md](docs/RELEASING.md) for building, signing and releasing.
 
 ## Using it from Claude Code
 
@@ -162,7 +178,8 @@ bench          smoke test and grounding benchmark
 ## Checking it works
 
 ```sh
-npm run selftest          # clicks through the window: tabs, address, new tab, overview, asking, a task from start to result
+npm run selftest          # clicks through the window: tabs, address, new tab, overview, asking, a task from start to result,
+                          # taking a page over, Tasks, downloads, passwords, permissions, warnings, private windows
 sh bench/serve.sh && node bench/smoke.mjs    # the browsing engine and the MCP tools
 ```
 
@@ -170,9 +187,11 @@ The agent core is kept out of the main process, which in Electron is also Chromi
 
 ## Known limits
 
-- Built on Electron, so there is no page prerendering, Chrome extensions are not supported yet, and Google may refuse sign-in to an embedded browser. Sign-in to Google has not been tested.
+- Built on Electron, so there is no page prerendering, and Google may refuse sign-in to an embedded browser. Sign-in to Google has not been tested.
+- Chrome extensions load, but only what Electron supports works: content scripts, storage, network rules. There are no toolbar buttons or popups, and declarativeNetRequest is not supported, so most ad blockers that need it will not block.
+- Passkeys (WebAuthn with Touch ID) and DRM video (Netflix, Spotify) are not supported. DRM needs Castlabs' Electron build and a signing account.
+- Login forms inside frames or shadow DOM are not offered for saving or filling.
 - Controls inside cross-origin frames are not listed; the agent falls back to a screenshot and clicks by position.
 - Ad blocking hides leftover ad slots only in your main profile; other profiles get network-level blocking.
 - Scheduled routines run only while Brewse is open.
-- File uploads, downloads management, find-in-page, bookmarks, and permission prompts (camera, location, notifications are currently denied) are not built yet.
 - Driving your installed Claude Code from this app uses your own login on your own machine. Anthropic's terms restrict third-party products from offering subscription login, so check them before distributing a build that relies on it; an API key avoids the question.

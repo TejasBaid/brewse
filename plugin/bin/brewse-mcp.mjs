@@ -24,6 +24,24 @@ function findRoot() {
 }
 const root = findRoot()
 
+/**
+ * An installed Brewse: the app this launcher came inside (Brewse.app/Contents/Resources/app.asar.unpacked/plugin),
+ * the one that last ran, or the usual places apps live. It is started by its own executable.
+ */
+function findApp() {
+  const bundleOf = (path) => (path && /\.app\/Contents\//.test(path) ? path.slice(0, path.indexOf('.app/Contents/') + 4) : null)
+  let last
+  try {
+    last = JSON.parse(readFileSync(endpointFile, 'utf8')).root
+  } catch {}
+  const candidates = [bundleOf(fileURLToPath(import.meta.url)), bundleOf(last), '/Applications/Brewse.app', join(homedir(), 'Applications', 'Brewse.app')]
+  for (const app of candidates) {
+    const exe = app && join(app, 'Contents', 'MacOS', 'Brewse')
+    if (exe && existsSync(exe)) return exe
+  }
+  return null
+}
+
 async function alive(url) {
   try {
     const res = await fetch(url.replace(/\/mcp$/, '/health'), { signal: AbortSignal.timeout(800) })
@@ -45,11 +63,11 @@ async function ensureRunning() {
   const known = readEndpoint()
   if (known && (await alive(known))) return known
   const electron = join(root, 'node_modules', '.bin', 'electron')
-  if (!existsSync(electron) || !existsSync(join(root, 'out', 'main', 'index.js'))) {
-    throw new Error(`Brewse is not built. Run "npm install && npm run build" in ${root}`)
-  }
-  log('starting Brewse headless')
-  const child = spawn(electron, [root, '--headless'], { cwd: root, detached: true, stdio: 'ignore' })
+  const fromSource = existsSync(electron) && existsSync(join(root, 'out', 'main', 'index.js'))
+  const installed = fromSource ? null : findApp()
+  if (!fromSource && !installed) throw new Error(`Brewse is not installed or built. Install Brewse.app, or run "npm install && npm run build" in ${root}`)
+  log(`starting Brewse headless${installed ? ` (${installed})` : ''}`)
+  const child = installed ? spawn(installed, ['--headless'], { detached: true, stdio: 'ignore' }) : spawn(electron, [root, '--headless'], { cwd: root, detached: true, stdio: 'ignore' })
   child.unref()
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 500))

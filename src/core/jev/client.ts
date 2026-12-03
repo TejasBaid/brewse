@@ -31,6 +31,11 @@ export class Jev {
     private model = process.env['JEV_MODEL'] || 'jev-1.14.0',
   ) {}
 
+  /** A key set or changed in Settings while Brewse runs. */
+  setKey(key: string | undefined): void {
+    this.key = key || undefined
+  }
+
   get available(): boolean {
     return !!this.key
   }

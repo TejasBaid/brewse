@@ -18,7 +18,11 @@ export default defineConfig({
   preload: {
     build: {
       rollupOptions: {
-        input: { index: resolve('src/preload/index.ts') },
+        input: {
+          index: resolve('src/preload/index.ts'),
+          // Runs in every web page's isolated world, for saving and filling passwords. Nothing of it is visible to the page.
+          page: resolve('src/preload/page.ts'),
+        },
         output: { format: 'cjs', entryFileNames: '[name].cjs' },
       },
     },

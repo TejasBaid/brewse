@@ -291,6 +291,18 @@ export class Page {
           await this.settle()
           return { ok: true, line: `clicked [${a.id}] ${label(el)}`, delivered: true }
         }
+        case 'upload': {
+          if (a.id == null) return fail('upload needs the id of the file field, or of the button that opens it')
+          if (!a.files?.length) return fail('upload needs files')
+          const contextId = await this.world()
+          const r = await this.send('Runtime.evaluate', { expression: `__brewse.fileInput(${JSON.stringify(a.id)})`, contextId, returnByValue: false })
+          const objectId = r.result?.objectId as string | undefined
+          if (!objectId || r.result?.subtype === 'null') return fail(`[${a.id}] is not a file field, and no single file field could be found near it`)
+          const node = await this.send('DOM.describeNode', { objectId })
+          await this.send('DOM.setFileInputFiles', { files: a.files, backendNodeId: node.node.backendNodeId })
+          await this.settle()
+          return { ok: true, line: `put ${a.files.map((f) => f.split('/').pop()).join(', ')} in [${a.id}]`, delivered: true }
+        }
         case 'hover': {
           if (a.id == null) return fail('hover needs an id')
           const r = await this.resolve(a.id)
